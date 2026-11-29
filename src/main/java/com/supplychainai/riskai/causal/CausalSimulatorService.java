@@ -6,9 +6,9 @@ import java.util.Locale;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
-import com.supplychainai.riskai.causal.OpenMeteoClient.WeatherFetchResult;
 import com.supplychainai.riskai.causal.dto.IndiaCorridorAlert;
 import com.supplychainai.riskai.causal.dto.LeverBreakdown;
 import com.supplychainai.riskai.causal.dto.LocationPoint;
@@ -16,7 +16,10 @@ import com.supplychainai.riskai.causal.dto.ScenarioUsed;
 import com.supplychainai.riskai.causal.dto.SimulateSwitchRequest;
 import com.supplychainai.riskai.causal.dto.SimulateSwitchResponse;
 import com.supplychainai.riskai.causal.dto.WeatherMode;
-import com.supplychainai.riskai.causal.model.CorridorBaseline;
+import com.supplychainai.riskai.causal.internal.CausalModelRegistry;
+import com.supplychainai.riskai.causal.internal.CorridorBaseline;
+import com.supplychainai.riskai.causal.internal.OpenMeteoClient;
+import com.supplychainai.riskai.causal.internal.OpenMeteoClient.WeatherFetchResult;
 
 /**
  * Pure Java embedded causal inference engine evaluating supplier switch interventions.
@@ -30,10 +33,19 @@ public class CausalSimulatorService {
 
     private final CausalModelRegistry modelRegistry;
     private final OpenMeteoClient openMeteoClient;
+    private final ApplicationEventPublisher eventPublisher;
 
-    public CausalSimulatorService(CausalModelRegistry modelRegistry, OpenMeteoClient openMeteoClient) {
+    public CausalSimulatorService(
+            CausalModelRegistry modelRegistry,
+            OpenMeteoClient openMeteoClient,
+            ApplicationEventPublisher eventPublisher) {
         this.modelRegistry = modelRegistry;
         this.openMeteoClient = openMeteoClient;
+        this.eventPublisher = eventPublisher;
+    }
+
+    public CausalSimulatorService(CausalModelRegistry modelRegistry, OpenMeteoClient openMeteoClient) {
+        this(modelRegistry, openMeteoClient, null);
     }
 
     public SimulateSwitchResponse simulateSwitch(SimulateSwitchRequest request) {
@@ -209,7 +221,7 @@ public class CausalSimulatorService {
             Boolean.TRUE.equals(request.isQ4Peak())
         );
 
-        return new SimulateSwitchResponse(
+        SimulateSwitchResponse response = new SimulateSwitchResponse(
             modelRegistry.getModelVersion(),
             round(totalDelta, 2),
             round(se, 4),
@@ -221,6 +233,17 @@ public class CausalSimulatorService {
             corridorAlert,
             recommendation
         );
+
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(new CausalSimulationCompletedEvent(
+                    supplierA.name(),
+                    supplierB.name(),
+                    response.transitDaysDelta(),
+                    response.isStatisticallySignificant()
+            ));
+        }
+
+        return response;
     }
 
     public static double haversine(double lat1, double lon1, double lat2, double lon2) {

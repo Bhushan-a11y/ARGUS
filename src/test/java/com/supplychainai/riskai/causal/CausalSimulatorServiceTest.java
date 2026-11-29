@@ -12,7 +12,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.supplychainai.riskai.causal.OpenMeteoClient.WeatherFetchResult;
+import com.supplychainai.riskai.causal.internal.CausalModelRegistry;
+import com.supplychainai.riskai.causal.internal.CausalSimulatorController;
+import com.supplychainai.riskai.causal.internal.OpenMeteoClient;
+import com.supplychainai.riskai.causal.internal.OpenMeteoClient.WeatherFetchResult;
 import com.supplychainai.riskai.causal.dto.LocationPoint;
 import com.supplychainai.riskai.causal.dto.SimulateSwitchRequest;
 import com.supplychainai.riskai.causal.dto.SimulateSwitchResponse;

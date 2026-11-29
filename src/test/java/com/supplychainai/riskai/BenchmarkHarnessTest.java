@@ -41,6 +41,13 @@ import org.apache.pdfbox.rendering.PDFRenderer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import com.supplychainai.riskai.document.ExtractionStatus;
+import com.supplychainai.riskai.document.internal.DocumentExtractionConfig;
+import com.supplychainai.riskai.document.internal.DocumentExtractionService;
+import com.supplychainai.riskai.news.NewsService;
+import com.supplychainai.riskai.news.internal.NewsApiData;
+import com.supplychainai.riskai.risk.internal.DSU;
+import com.supplychainai.riskai.risk.internal.EmbeddingService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.document.Document;
@@ -295,7 +302,7 @@ public class BenchmarkHarnessTest {
         System.out.println("=======================================================");
 
         NewsApiData newsApiData = new NewsApiData("https://news.google.com/rss/search");
-        NewsService newsService = new NewsService(newsApiData);
+        NewsService newsService = new NewsService(newsApiData, event -> {});
         EmbeddingService embeddingService = new EmbeddingService();
 
         String[] testQueries = {

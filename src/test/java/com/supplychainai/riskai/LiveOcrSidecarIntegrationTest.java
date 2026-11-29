@@ -21,6 +21,9 @@ import java.util.concurrent.TimeoutException;
 import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.AfterEach;
+import com.supplychainai.riskai.document.ExtractionStatus;
+import com.supplychainai.riskai.document.internal.DocumentExtractionConfig;
+import com.supplychainai.riskai.document.internal.DocumentExtractionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
