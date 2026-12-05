@@ -44,6 +44,8 @@ import org.junit.jupiter.api.DisplayName;
 import com.supplychainai.riskai.document.ExtractionStatus;
 import com.supplychainai.riskai.document.internal.DocumentExtractionConfig;
 import com.supplychainai.riskai.document.internal.DocumentExtractionService;
+import com.supplychainai.riskai.document.internal.DocumentStorageProperties;
+import com.supplychainai.riskai.document.internal.DocsStorageService;
 import com.supplychainai.riskai.news.NewsService;
 import com.supplychainai.riskai.news.internal.NewsApiData;
 import com.supplychainai.riskai.risk.internal.DSU;

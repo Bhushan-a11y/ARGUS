@@ -3,7 +3,6 @@ package com.supplychainai.riskai.supplier.internal;
 import com.supplychainai.riskai.document.DocumentExtractedEvent;
 import com.supplychainai.riskai.document.ExtractionStatus;
 import com.supplychainai.riskai.supplier.Supplier;
-import com.supplychainai.riskai.supplier.SupplierRepository;
 import com.supplychainai.riskai.supplier.SupplierVerificationStatus;
 import com.supplychainai.riskai.supplier.SupplierVerifiedEvent;
 import org.slf4j.Logger;
@@ -18,13 +17,13 @@ public class SupplierDocumentEventListener {
 
     private static final Logger log = LoggerFactory.getLogger(SupplierDocumentEventListener.class);
 
-    private final SupplierRepository supplierRepository;
+    private final SupplierVerificationService supplierVerificationService;
     private final ApplicationEventPublisher eventPublisher;
 
     public SupplierDocumentEventListener(
-            SupplierRepository supplierRepository,
+            SupplierVerificationService supplierVerificationService,
             ApplicationEventPublisher eventPublisher) {
-        this.supplierRepository = supplierRepository;
+        this.supplierVerificationService = supplierVerificationService;
         this.eventPublisher = eventPublisher;
     }
 
@@ -37,25 +36,31 @@ public class SupplierDocumentEventListener {
         if (event.supplierId() == null || event.status() != ExtractionStatus.COMPLETED) {
             return;
         }
-
-        try {
-            Long supplierId = Long.valueOf(event.supplierId());
-            supplierRepository.findById(supplierId).ifPresent(supplier -> {
-                if (supplier.getVerificationStatus() == SupplierVerificationStatus.PENDING) {
-                    supplier.setVerificationStatus(SupplierVerificationStatus.VERIFIED);
-                    Supplier updated = supplierRepository.save(supplier);
-                    log.info("Supplier {} marked as VERIFIED after document extraction", supplierId);
-
-                    eventPublisher.publishEvent(new SupplierVerifiedEvent(
-                            updated.getId(),
-                            updated.getEmail(),
-                            updated.getVerificationStatus(),
-                            "Verified via document " + event.fileName()
-                    ));
-                }
-            });
-        } catch (NumberFormatException ex) {
-            log.debug("Supplier ID {} is not numeric, skipping auto-verification lookup", event.supplierId());
+        if (event.extractedText() == null || event.extractedText().isBlank()) {
+            log.warn("Document [{}] produced no text; supplier [{}] cannot be verified",
+                    event.documentId(), event.supplierId());
+            return;
         }
+
+        Long supplierId;
+        try {
+            supplierId = Long.valueOf(event.supplierId());
+        } catch (NumberFormatException ex) {
+            log.debug("Supplier ID {} is not numeric, skipping verification", event.supplierId());
+            return;
+        }
+
+        supplierVerificationService.verifyFromExtractedText(supplierId, event.extractedText())
+                .filter(supplier -> supplier.getVerificationStatus() == SupplierVerificationStatus.VERIFIED)
+                .ifPresent(this::publishVerified);
+    }
+
+    private void publishVerified(Supplier supplier) {
+        eventPublisher.publishEvent(new SupplierVerifiedEvent(
+                supplier.getId(),
+                supplier.getEmail(),
+                supplier.getVerificationStatus(),
+                supplier.getVerificationReason()
+        ));
     }
 }

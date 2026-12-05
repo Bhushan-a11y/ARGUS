@@ -1,5 +1,6 @@
 package com.supplychainai.riskai.risk;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -17,25 +18,40 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.supplychainai.riskai.news.RssAsyncService;
 import com.supplychainai.riskai.risk.internal.ArticlesDTO;
 import com.supplychainai.riskai.risk.internal.DSU;
 import com.supplychainai.riskai.risk.internal.EmbeddingService;
+import com.supplychainai.riskai.risk.internal.RiskAggregator;
 import com.supplychainai.riskai.shared.RedisService;
+import com.supplychainai.riskai.supplier.Supplier;
+import com.supplychainai.riskai.supplier.SupplierRepository;
 
 @Service
 public class RiskService {
 
     private static final Logger log = LoggerFactory.getLogger(RiskService.class);
+    private static final String DEFAULT_DESTINATION = "Bangalore, India";
+    private static final String DEFAULT_TRANSPORT = "sea, road";
+
+    /**
+     * Upper bound on model calls per assessment. Each article costs one local-model call (minutes on
+     * a laptop), so the default is a demo-sized sample rather than every deduplicated article.
+     */
+    @Value("${app.risk.max-articles:3}")
+    public int maxArticlesPerAssessment = 3;
 
     private final EmbeddingModel embeddingModel;
     private final EmbeddingService embeddingService;
+    private final RiskAggregator riskAggregator;
     private final PgVectorStore pgVectorStore;
     private final RssAsyncService rssAsyncService;
     private final ChatClient chatClient;
     private final RedisService redisService;
+    private final SupplierRepository supplierRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
 
@@ -48,6 +64,8 @@ public class RiskService {
             PgVectorStore pgVectorStore,
             EmbeddingModel embeddingModel,
             EmbeddingService embeddingService,
+            RiskAggregator riskAggregator,
+            SupplierRepository supplierRepository,
             ApplicationEventPublisher eventPublisher,
             ObjectMapper objectMapper) {
         this.redisService = redisService;
@@ -56,6 +74,8 @@ public class RiskService {
         this.pgVectorStore = pgVectorStore;
         this.embeddingModel = embeddingModel;
         this.embeddingService = embeddingService;
+        this.riskAggregator = riskAggregator;
+        this.supplierRepository = supplierRepository;
         this.eventPublisher = eventPublisher;
         this.objectMapper = objectMapper;
     }
@@ -69,13 +89,24 @@ public class RiskService {
     public record Query(String query) {}
     public record Response(List<Query> queries) {}
 
+    private record SupplierProfile(
+            String cacheKey,
+            String supplierName,
+            String supplierLocation,
+            String goods,
+            String destination,
+            String transport
+    ) {}
+
     public List<Document> fetch() {
-        if (response == null || response.queries() == null) {
-            getQ();
-        }
+        return fetch(null);
+    }
+
+    public List<Document> fetch(Long supplierId) {
+        Response activeQueries = getQ(supplierId);
 
         List<CompletableFuture<List<Document>>> future = new ArrayList<>();
-        for (Query query : response.queries()) {
+        for (Query query : activeQueries.queries()) {
             future.add(rssAsyncService.fetch(query.query()));
         }
         CompletableFuture<Void> allResults = CompletableFuture.allOf(future.toArray(new CompletableFuture[0]));
@@ -127,9 +158,25 @@ public class RiskService {
     }
 
     public Response getQ() {
-        response = redisService.get("qwenResponse", Response.class);
+        return getQ(null);
+    }
+
+    public Response getQ(Long supplierId) {
+        SupplierProfile profile = resolveSupplierProfile(supplierId);
+        String redisKey = "qwenResponse:" + profile.cacheKey();
+
+        response = redisService.get(redisKey, Response.class);
         if (response == null) {
-            QueryResponse queryResponse = chatClient.prompt().user(queryprompt).call().entity(QueryResponse.class);
+            QueryResponse queryResponse = chatClient.prompt()
+                    .user(u -> u
+                            .param("supplierName", profile.supplierName())
+                            .param("supplierLocation", profile.supplierLocation())
+                            .param("goods", profile.goods())
+                            .param("destination", profile.destination())
+                            .param("transport", profile.transport())
+                            .text(queryprompt))
+                    .call()
+                    .entity(QueryResponse.class);
             if (queryResponse != null && queryResponse.queries() != null) {
                 response = new Response(queryResponse.queries().stream().map(Query::new).toList());
             } else {
@@ -137,31 +184,42 @@ public class RiskService {
             }
             try {
                 String json = objectMapper.writeValueAsString(response);
-                redisService.set("qwenResponse", json, 60L);
+                redisService.set(redisKey, json, 60L);
             } catch (Exception ex) {
-                log.warn("Failed to cache qwenResponse in Redis: {}", ex.getMessage());
+                log.warn("Failed to cache {} in Redis: {}", redisKey, ex.getMessage());
             }
-            return response;
-        } else {
-            return response;
         }
+        return response;
     }
 
     public List<RiskResponse> getRiskScore() {
+        return getRiskScore(null);
+    }
+
+    public List<RiskResponse> getRiskScore(Long supplierId) {
+        Supplier supplier = resolveSupplier(supplierId);
+        SupplierProfile profile = toProfile(supplier);
         List<RiskResponse> responses = new ArrayList<>();
-        getQ();
-        List<Document> multi = fetch();
-        for (Document doc : multi) {
+        List<Document> multi = fetch(supplierId);
+
+        int analysed = Math.min(multi.size(), maxArticlesPerAssessment);
+        if (multi.size() > analysed) {
+            log.info("Analysing {} of {} deduplicated articles for supplier profile {}",
+                    analysed, multi.size(), profile.cacheKey());
+        }
+
+        for (int i = 0; i < analysed; i++) {
+            Document doc = multi.get(i);
             RiskResponse riskResponse = chatClient.prompt()
                     .system("You are an expert supply-chain risk assessment assistant.\n\n"
                             + "Analyze the provided information objectively and do not invent facts.\n"
                             + "Follow the user's instructions and required output format exactly.")
                     .user(u -> u
-                            .param("supplierName", "Shenzhen Semiconductor Components Ltd.")
-                            .param("supplierLocation", "Shenzhen, Guangdong, China")
-                            .param("goods", "semiconductor chips, microcontrollers, PCB components")
-                            .param("destination", "Bangalore, India")
-                            .param("transport", "sea, road")
+                            .param("supplierName", profile.supplierName())
+                            .param("supplierLocation", profile.supplierLocation())
+                            .param("goods", profile.goods())
+                            .param("destination", profile.destination())
+                            .param("transport", profile.transport())
                             .param("rssJson", doc.getText())
                             .text(riskPrompt))
                     .call()
@@ -169,10 +227,66 @@ public class RiskService {
             if (riskResponse != null) {
                 responses.add(riskResponse);
             }
-            break;
         }
 
+        assignSupplierRisk(supplier, responses);
         eventPublisher.publishEvent(new RiskAssessmentCompletedEvent(responses.size()));
         return responses;
+    }
+
+    /**
+     * Rolls the per-article assessments up into one supplier score and label and stores them on the
+     * supplier row, so the aggregate is durable instead of being recomputed by each caller.
+     */
+    private void assignSupplierRisk(Supplier supplier, List<RiskResponse> responses) {
+        if (supplier == null || supplier.getId() == null || responses.isEmpty()) {
+            return;
+        }
+        RiskAggregator.SupplierRisk summary = riskAggregator.aggregate(responses);
+        supplier.setRiskScore(summary.riskScore());
+        supplier.setRiskLevel(summary.riskLevel());
+        supplier.setRiskUpdatedAt(Instant.now());
+        supplierRepository.save(supplier);
+        log.info("Supplier [{}] risk updated: score={} level={} from {} articles (average {}, worst article '{}')",
+                supplier.getId(), summary.riskScore(), summary.riskLevel(), summary.articleCount(),
+                summary.averageScore(), summary.drivingArticleTitle());
+    }
+
+    private Supplier resolveSupplier(Long supplierId) {
+        if (supplierId != null) {
+            return supplierRepository.findById(supplierId)
+                    .orElseThrow(() -> new IllegalArgumentException("Supplier not found: " + supplierId));
+        }
+        return supplierRepository.findAll().stream().findFirst().orElse(null);
+    }
+
+    private SupplierProfile resolveSupplierProfile(Long supplierId) {
+        return toProfile(resolveSupplier(supplierId));
+    }
+
+    private SupplierProfile toProfile(Supplier supplier) {
+        if (supplier == null) {
+            return new SupplierProfile(
+                    "default",
+                    "Default Supplier",
+                    "India",
+                    "manufactured goods",
+                    DEFAULT_DESTINATION,
+                    DEFAULT_TRANSPORT
+            );
+        }
+
+        String name = StringUtils.hasText(supplier.getName()) ? supplier.getName().trim() : "Supplier-" + supplier.getId();
+        String location = StringUtils.hasText(supplier.getAddress()) ? supplier.getAddress().trim() : "Location not specified";
+        String goods = StringUtils.hasText(supplier.getGoods()) ? supplier.getGoods().trim() : "General manufactured goods";
+
+        return new SupplierProfile(
+                String.valueOf(supplier.getId()),
+                name,
+                location,
+                goods,
+                DEFAULT_DESTINATION,
+                DEFAULT_TRANSPORT
+        );
     }
 }

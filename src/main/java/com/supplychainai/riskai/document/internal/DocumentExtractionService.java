@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -50,7 +52,7 @@ public class DocumentExtractionService {
     private final Executor extractionExecutor;
 
     @Value("${app.ocr.sidecar-url:http://localhost:9090/ocr}")
-    private String ocrSidecarUrl;
+    private String ocrSidecarUrl = "http://localhost:9090/ocr";
 
     public DocumentExtractionService(
             @Qualifier("ocrRestTemplate") RestTemplate restTemplate,
@@ -183,7 +185,7 @@ public class DocumentExtractionService {
             };
 
             MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
-            body.add("file", resource);
+            body.add("image_file", resource);
 
             HttpEntity<MultiValueMap<String, Object>> requestEntity = new HttpEntity<>(body, headers);
 
@@ -191,7 +193,18 @@ public class DocumentExtractionService {
 
             if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
                 JsonNode root = objectMapper.readTree(response.getBody());
-                return root.path("text").asText("");
+                if (root.path("code").asInt(0) != 0) {
+                    log.warn("OCR sidecar reported failure code: {}", root.path("code").asInt());
+                    return "";
+                }
+                List<String> lines = new ArrayList<>();
+                for (JsonNode line : root.path("data")) {
+                    String text = line.path("text").asText("");
+                    if (!text.isBlank()) {
+                        lines.add(text.trim());
+                    }
+                }
+                return String.join("\n", lines);
             } else {
                 log.warn("OCR sidecar returned non-2xx status: {}", response.getStatusCode());
                 return "";

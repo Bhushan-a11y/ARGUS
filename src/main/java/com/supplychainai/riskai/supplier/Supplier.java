@@ -34,6 +34,9 @@ public class Supplier {
     @Column
     private String address;
 
+    @Column
+    private String goods;
+
     @Column(nullable = false, unique = true)
     private String email;
 
@@ -54,4 +57,23 @@ public class Supplier {
 
     @Column(name = "external_id", length = 255)
     private String externalId;
+
+    @Column(length = 21)
+    private String cin;
+
+    @Column(length = 15)
+    private String gstin;
+
+    @Column(name = "verification_reason", length = 255)
+    private String verificationReason;
+
+    @Column(name = "risk_score")
+    private Integer riskScore;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "risk_level", length = 16)
+    private RiskLevel riskLevel;
+
+    @Column(name = "risk_updated_at")
+    private java.time.Instant riskUpdatedAt;
 }
