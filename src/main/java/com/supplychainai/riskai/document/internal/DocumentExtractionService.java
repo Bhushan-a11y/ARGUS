@@ -38,9 +38,14 @@ import org.springframework.web.client.RestTemplate;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.supplychainai.riskai.document.DocumentFieldExtractor;
+import com.supplychainai.riskai.document.ExtractedDocumentFields;
 
 @Service
 public class DocumentExtractionService {
+
+    public record ExtractionResult(String rawText, ExtractedDocumentFields fields) {
+    }
 
     private static final Logger log = LoggerFactory.getLogger(DocumentExtractionService.class);
     private static final int TEXT_LENGTH_THRESHOLD = 50;
@@ -72,14 +77,32 @@ public class DocumentExtractionService {
     }
 
     public CompletableFuture<String> extractTextAsync(Path filePath, String originalFilename) {
+        return extractDocumentAsync(filePath, originalFilename)
+                .thenApply(ExtractionResult::rawText);
+    }
+
+    public CompletableFuture<ExtractionResult> extractDocumentAsync(Path filePath, String originalFilename) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return extractText(filePath, originalFilename);
+                return extractDocument(filePath, originalFilename);
             } catch (Exception ex) {
                 log.error("Failed to extract text from file: {}", filePath, ex);
                 throw new CompletionException("Text extraction failed for " + originalFilename, ex);
             }
         }, extractionExecutor);
+    }
+
+    public ExtractionResult extractDocument(Path filePath, String originalFilename) throws IOException {
+        String rawText = extractText(filePath, originalFilename);
+        ExtractedDocumentFields fields = DocumentFieldExtractor.extract(rawText);
+        log.info("OCR extracted structured fields for [{}]: cin={}, gstin={}, supplierName='{}', location='{}', goods='{}'",
+                originalFilename,
+                fields.cin() != null ? fields.cin() : "-",
+                fields.gstin() != null ? fields.gstin() : "-",
+                fields.supplierName() != null ? fields.supplierName() : "-",
+                fields.location() != null ? fields.location() : "-",
+                fields.goods() != null ? fields.goods() : "-");
+        return new ExtractionResult(rawText, fields);
     }
 
     public String extractText(Path filePath, String originalFilename) throws IOException {

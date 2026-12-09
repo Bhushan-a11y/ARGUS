@@ -16,6 +16,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.supplychainai.riskai.document.DocumentMetadata;
 import com.supplychainai.riskai.document.DocumentUploadedEvent;
+import com.supplychainai.riskai.document.ExtractedDocumentFields;
 import com.supplychainai.riskai.document.ExtractionStatus;
 
 @Service
@@ -86,6 +87,17 @@ public class DocsUploadService {
     public void updateExtractedText(ObjectId docId, String extractedText, ExtractionStatus status) {
         documentRepository.findById(docId).ifPresent(existing -> {
             DocumentMetadata updated = existing.withExtractedText(extractedText, status);
+            documentRepository.save(updated);
+        });
+    }
+
+    public void updateExtractedContent(
+            ObjectId docId,
+            String extractedText,
+            ExtractedDocumentFields extractedFields,
+            ExtractionStatus status) {
+        documentRepository.findById(docId).ifPresent(existing -> {
+            DocumentMetadata updated = existing.withExtractedContent(extractedText, extractedFields, status);
             documentRepository.save(updated);
         });
     }

@@ -8,17 +8,18 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import com.supplychainai.riskai.document.DocumentFieldExtractor;
+import com.supplychainai.riskai.document.ExtractedDocumentFields;
 import com.supplychainai.riskai.supplier.Supplier;
 import com.supplychainai.riskai.supplier.SupplierRepository;
 import com.supplychainai.riskai.supplier.SupplierVerificationStatus;
-import com.supplychainai.riskai.supplier.internal.CorporateIdentifierExtractor.CorporateIdentifiers;
 import com.supplychainai.riskai.supplier.internal.McaCsvLookupService.McaCompanyRecord;
 
 /**
- * Verifies a supplier against the MCA registered-companies dataset using the CIN printed on
- * the uploaded document. The registry row is authoritative: on a match the supplier's name is
- * replaced by the registered company name. Companies present in the registry but not active
- * (struck off, under strike-off, amalgamated) are rejected with the registry status as reason.
+ * Verifies a supplier against the MCA registered-companies dataset using the CIN extracted by
+ * the document/OCR service, and persists OCR-extracted fields (CIN, GSTIN, location, goods, and
+ * supplier name fallback) onto the Supplier entity. The registry row remains authoritative for
+ * legal identity: on an active match the supplier's name is replaced by the registered name.
  */
 @Service
 public class SupplierVerificationService {
@@ -46,6 +47,14 @@ public class SupplierVerificationService {
 
     @Transactional
     public Optional<Supplier> verifyFromExtractedText(Long supplierId, String extractedText) {
+        return verifyFromExtractedText(supplierId, extractedText, DocumentFieldExtractor.extract(extractedText));
+    }
+
+    @Transactional
+    public Optional<Supplier> verifyFromExtractedText(
+            Long supplierId,
+            String extractedText,
+            ExtractedDocumentFields providedFields) {
         if (supplierId == null) {
             return Optional.empty();
         }
@@ -61,20 +70,39 @@ public class SupplierVerificationService {
             return Optional.of(supplier);
         }
 
-        CorporateIdentifiers identifiers = CorporateIdentifierExtractor.extract(extractedText);
-        identifiers.cin().ifPresent(supplier::setCin);
-        identifiers.gstin().ifPresent(supplier::setGstin);
+        ExtractedDocumentFields fields = providedFields != null
+                ? providedFields
+                : DocumentFieldExtractor.extract(extractedText);
 
-        if (identifiers.cin().isEmpty()) {
-            String reason = identifiers.gstin()
-                    .map(gstin -> "No CIN found in document (GSTIN " + gstin + " is not verified)")
-                    .orElse("No CIN or GSTIN found in document");
+        if (StringUtils.hasText(fields.cin())) {
+            supplier.setCin(fields.cin());
+        }
+        if (StringUtils.hasText(fields.gstin())) {
+            supplier.setGstin(fields.gstin());
+        }
+        if (!StringUtils.hasText(supplier.getGoods()) && StringUtils.hasText(fields.goods())) {
+            supplier.setGoods(fields.goods());
+        }
+        if (!StringUtils.hasText(supplier.getAddress()) && StringUtils.hasText(fields.location())) {
+            supplier.setAddress(fields.location());
+        }
+
+        if (!StringUtils.hasText(fields.cin())) {
+            if (!StringUtils.hasText(supplier.getName()) && StringUtils.hasText(fields.supplierName())) {
+                supplier.setName(fields.supplierName());
+            }
+            String reason = StringUtils.hasText(fields.gstin())
+                    ? "No CIN found in document (GSTIN " + fields.gstin() + " is not verified)"
+                    : "No CIN or GSTIN found in document";
             return Optional.of(settle(supplier, SupplierVerificationStatus.FAILED, reason));
         }
 
-        String cin = identifiers.cin().get();
+        String cin = fields.cin();
         Optional<McaCompanyRecord> registryRow = mcaCsvLookupService.findByCin(cin);
         if (registryRow.isEmpty()) {
+            if (!StringUtils.hasText(supplier.getName()) && StringUtils.hasText(fields.supplierName())) {
+                supplier.setName(fields.supplierName());
+            }
             return Optional.of(settle(supplier, SupplierVerificationStatus.FAILED,
                     "CIN " + cin + " not found in MCA registry"));
         }
@@ -95,6 +123,8 @@ public class SupplierVerificationService {
 
         if (StringUtils.hasText(company.companyName())) {
             supplier.setName(company.companyName().trim());
+        } else if (!StringUtils.hasText(supplier.getName()) && StringUtils.hasText(fields.supplierName())) {
+            supplier.setName(fields.supplierName());
         }
         if (!StringUtils.hasText(supplier.getAddress()) && StringUtils.hasText(company.address())) {
             supplier.setAddress(company.address().trim());
@@ -103,7 +133,8 @@ public class SupplierVerificationService {
         supplier.setVerificationReason("MCA registry match: " + company.statusLabel() + " (" + cin + ")");
 
         Supplier saved = supplierRepository.save(supplier);
-        log.info("Supplier [{}] VERIFIED against MCA registry as '{}'", supplierId, saved.getName());
+        log.info("Supplier [{}] VERIFIED against MCA registry as '{}' (location='{}', goods='{}')",
+                supplierId, saved.getName(), saved.getAddress(), saved.getGoods());
         return Optional.of(saved);
     }
 

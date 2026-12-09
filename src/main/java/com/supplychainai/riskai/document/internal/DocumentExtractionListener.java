@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import com.supplychainai.riskai.document.DocumentExtractedEvent;
 import com.supplychainai.riskai.document.DocumentUploadedEvent;
+import com.supplychainai.riskai.document.ExtractedDocumentFields;
 import com.supplychainai.riskai.document.ExtractionStatus;
 
 /**
@@ -41,11 +42,13 @@ public class DocumentExtractionListener {
         ObjectId docId = new ObjectId(event.documentId());
         uploadService.updateStatus(docId, ExtractionStatus.PROCESSING);
 
-        extractionService.extractTextAsync(event.storagePath(), event.fileName())
-            .thenAccept(extractedText -> {
+        extractionService.extractDocumentAsync(event.storagePath(), event.fileName())
+            .thenAccept(result -> {
+                String extractedText = result.rawText();
+                ExtractedDocumentFields fields = result.fields();
                 log.info("Document [{}] extraction completed ({} chars). Publishing DocumentExtractedEvent.",
                         event.documentId(), extractedText != null ? extractedText.length() : 0);
-                uploadService.updateExtractedText(docId, extractedText, ExtractionStatus.COMPLETED);
+                uploadService.updateExtractedContent(docId, extractedText, fields, ExtractionStatus.COMPLETED);
 
                 eventPublisher.publishEvent(new DocumentExtractedEvent(
                         event.documentId(),
@@ -53,12 +56,13 @@ public class DocumentExtractionListener {
                         event.supplierName(),
                         event.fileName(),
                         extractedText,
+                        fields,
                         ExtractionStatus.COMPLETED
                 ));
             })
             .exceptionally(ex -> {
                 log.error("Async extraction failed for document [{}]", event.documentId(), ex);
-                uploadService.updateExtractedText(docId, null, ExtractionStatus.FAILED);
+                uploadService.updateExtractedContent(docId, null, ExtractedDocumentFields.empty(), ExtractionStatus.FAILED);
 
                 eventPublisher.publishEvent(new DocumentExtractedEvent(
                         event.documentId(),
@@ -66,6 +70,7 @@ public class DocumentExtractionListener {
                         event.supplierName(),
                         event.fileName(),
                         null,
+                        ExtractedDocumentFields.empty(),
                         ExtractionStatus.FAILED
                 ));
                 return null;

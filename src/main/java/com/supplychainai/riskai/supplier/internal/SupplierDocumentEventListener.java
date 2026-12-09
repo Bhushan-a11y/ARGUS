@@ -50,7 +50,8 @@ public class SupplierDocumentEventListener {
             return;
         }
 
-        supplierVerificationService.verifyFromExtractedText(supplierId, event.extractedText())
+        supplierVerificationService.verifyFromExtractedText(
+                        supplierId, event.extractedText(), event.extractedFields())
                 .filter(supplier -> supplier.getVerificationStatus() == SupplierVerificationStatus.VERIFIED)
                 .ifPresent(this::publishVerified);
     }
